@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { ConcurrencySection } from '../request-limits/concurrency-section'
 import { RateLimitSection } from '../request-limits/rate-limit-section'
 import { SSRFSection } from '../request-limits/ssrf-section'
 import { TokenLimitSection } from '../request-limits/token-limit-section'
@@ -41,6 +42,16 @@ const SECURITY_SECTIONS = [
     ),
   },
 
+  {
+    id: 'concurrency',
+    titleKey: 'Fair concurrency',
+    build: (settings: SecuritySettings) => (
+      <ConcurrencySection
+        key={settings.ModelConcurrencyPools}
+        value={settings.ModelConcurrencyPools}
+      />
+    ),
+  },
   {
     id: 'ssrf',
     titleKey: 'SSRF Protection',

@@ -313,6 +313,11 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	if apiErr = checkResponsesWSModelAccess(c, modelName); apiErr != nil {
 		return apiErr
 	}
+	release, admissionErr := s.acquireConcurrency(c, state, create)
+	if admissionErr != nil {
+		return admissionErr
+	}
+	defer release()
 	service.GetChannelConstraints(c).AddFilter(appdto.ChannelFilter{Kind: appdto.FilterRequestPath, RequestPath: c.Request.URL.Path})
 
 	if s.lockedChannelID != 0 {
@@ -1070,6 +1075,8 @@ func buildResponsesWSErrorPayload(eventID, streamID string, apiErr *types.NewAPI
 	var headers map[string]string
 	if retryAfter := apiErr.GetRetryAfter(); retryAfter != "" {
 		headers = map[string]string{"retry-after": retryAfter}
+	} else if status == http.StatusTooManyRequests && apiErr.GetErrorCode() == "concurrency_limit" {
+		headers = map[string]string{"retry-after": "1"}
 	}
 	openaiErr := apiErr.ToOpenAIError(upstreamURLs...)
 	return common.Marshal(&responsesWSErrorEvent{

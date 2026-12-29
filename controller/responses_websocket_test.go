@@ -444,6 +444,68 @@ func newResponsesWSBillingTest(t *testing.T, expression string, handle func(*web
 	return fixture
 }
 
+func TestResponsesConcurrencySharesHTTPAndWebSocketSlots(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	require.NoError(t, setting.UpdatePools(`[{"name":"shared","mode":"enforce","models":["ws-billing"],"target":1,"limit":1,"reserve":0,"max_queue":1,"per_user":1,"wait_seconds":1}]`))
+	t.Cleanup(func() { require.NoError(t, setting.UpdatePools("[]")) })
+	started, finish := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(finish) })
+	const terminal = `{"type":"response.completed","response":{"id":"resp_1","status":"completed","model":"ws-billing","output":[],"usage":{"input_tokens":1000,"output_tokens":10,"total_tokens":1010}}}`
+	fixture := newResponsesWSBillingTest(t, `tier("base",p)`, func(ws *websocket.Conn, _ *http.Request) {
+		if _, _, err := ws.ReadMessage(); err != nil {
+			return
+		}
+		close(started)
+		<-finish
+		_ = ws.WriteMessage(websocket.TextMessage, []byte(terminal))
+		_, _, _ = ws.ReadMessage()
+	}, terminal)
+	defer unblock()
+	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"hi","store":false}`)))
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("upstream did not start")
+	}
+	send := func() *httptest.ResponseRecorder {
+		return fixture.relayHTTP(t, types.RelayFormatOpenAIResponses, "/v1/responses", `{"model":"ws-billing","input":"hi","stream":true}`)
+	}
+	w := send()
+	require.Equal(t, http.StatusTooManyRequests, w.Code, w.Body.String())
+	assert.Equal(t, "1", w.Header().Get("Retry-After"))
+	unblock()
+	require.NoError(t, fixture.client.SetReadDeadline(time.Now().Add(5*time.Second)))
+	_, _, err := fixture.client.ReadMessage()
+	require.NoError(t, err)
+	w = send()
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "response.completed")
+}
+
+func TestResponsesQueuedCancelNeverReachesUpstream(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	require.NoError(t, setting.UpdatePools(`[{"name":"cancel","mode":"enforce","models":["ws-billing"],"target":1,"limit":1,"reserve":0,"max_queue":1,"per_user":1,"wait_seconds":5}]`))
+	t.Cleanup(func() { require.NoError(t, setting.UpdatePools("[]")) })
+	f := newResponsesWSBillingTest(t, `tier("base",p)`, func(_ *websocket.Conn, _ *http.Request) { t.Error("queued create reached upstream") })
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/v1/responses", nil)
+	c.Set("id", f.user.Id)
+	release, err := relay.AcquireConcurrency(c, "ws-billing")
+	require.Nil(t, err)
+	defer release()
+	require.NoError(t, f.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"hi","store":false}`)))
+	require.NoError(t, f.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.cancel"}`)))
+	require.NoError(t, f.client.SetReadDeadline(time.Now().Add(3*time.Second)))
+	var response struct {
+		Status int `json:"status"`
+	}
+	require.NoError(t, f.client.ReadJSON(&response))
+	assert.Equal(t, 499, response.Status)
+	var count int64
+	require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("token_id = ? AND type = ?", f.token.Id, model.LogTypeConsume).Count(&count).Error)
+	assert.Zero(t, count)
+}
+
 func TestResponsesInterruptedStreamHealth(t *testing.T) {
 	for _, scenario := range []string{"websocket timeout", "sse timeout", "sse client cancel"} {
 		t.Run(scenario, func(t *testing.T) {
