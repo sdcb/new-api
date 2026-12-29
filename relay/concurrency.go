@@ -15,12 +15,12 @@ import (
 )
 
 func admissionError(c *gin.Context, err error) *types.NewAPIError {
-	status, key := http.StatusTooManyRequests, "rate_limit.queue_busy"
+	status, key := http.StatusTooManyRequests, i18n.MsgQueueBusy
 	switch err {
 	case fairqueue.ErrStore:
-		status, key = http.StatusServiceUnavailable, "rate_limit.queue_unavailable"
+		status, key = http.StatusServiceUnavailable, i18n.MsgQueueUnavailable
 	case context.Canceled, context.DeadlineExceeded:
-		status, key = 499, "rate_limit.queue_canceled"
+		status, key = 499, i18n.MsgQueueCanceled
 	default:
 		c.Header("Retry-After", "1")
 	}
