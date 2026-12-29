@@ -401,6 +401,7 @@ export type OperationsSettings = {
 }
 
 export type SecuritySettings = {
+  ModelConcurrencyPools: string
   ModelRequestRateLimitEnabled: boolean
   ModelRequestRateLimitCount: number
   ModelRequestRateLimitSuccessCount: number

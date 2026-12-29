@@ -80,6 +80,7 @@ type responsesWSErrorEvent struct {
 	EventID    string             `json:"event_id,omitempty"`
 	StreamID   string             `json:"stream_id,omitempty"`
 	ResponseID string             `json:"response_id,omitempty"`
+	Headers    map[string]string  `json:"headers,omitempty"`
 	Error      *types.OpenAIError `json:"error"`
 }
 
@@ -312,6 +313,11 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	if apiErr = checkResponsesWSModelAccess(c, modelName); apiErr != nil {
 		return apiErr
 	}
+	release, admissionErr := s.acquireConcurrency(c, state, create)
+	if admissionErr != nil {
+		return admissionErr
+	}
+	defer release()
 	service.GetChannelConstraints(c).AddFilter(appdto.ChannelFilter{Kind: appdto.FilterRequestPath, RequestPath: c.Request.URL.Path})
 
 	if s.lockedChannelID != 0 {
@@ -1066,8 +1072,13 @@ func buildResponsesWSErrorPayload(eventID, streamID string, apiErr *types.NewAPI
 	if status == 0 {
 		status = http.StatusInternalServerError
 	}
+	var headers map[string]string
+	if status == http.StatusTooManyRequests && apiErr.GetErrorCode() == "concurrency_limit" {
+		headers = map[string]string{"retry-after": "1"}
+	}
 	openaiErr := apiErr.ToOpenAIError(upstreamURLs...)
 	return common.Marshal(&responsesWSErrorEvent{
+		Headers:  headers,
 		Type:     "error",
 		Status:   status,
 		EventID:  eventID,
