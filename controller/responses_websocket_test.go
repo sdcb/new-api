@@ -436,41 +436,109 @@ func newResponsesWSBillingTest(t *testing.T, expression string, handle func(*web
 }
 
 func TestResponsesConcurrencySharesHTTPAndWebSocketSlots(t *testing.T) {
+	for _, byChannel := range []bool{false, true} {
+		t.Run(fmt.Sprintf("channel=%t", byChannel), func(t *testing.T) {
+			require.NoError(t, i18n.Init())
+			started, finish := make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(finish) })
+			const terminal = `{"type":"response.completed","response":{"id":"resp_1","status":"completed","model":"ws-billing","output":[],"usage":{"input_tokens":1000,"output_tokens":10,"total_tokens":1010}}}`
+			fixture := newResponsesWSBillingTest(t, `tier("base",p)`, func(ws *websocket.Conn, _ *http.Request) {
+				if _, _, err := ws.ReadMessage(); err != nil {
+					return
+				}
+				close(started)
+				<-finish
+				_ = ws.WriteMessage(websocket.TextMessage, []byte(terminal))
+				_, _, _ = ws.ReadMessage()
+			}, terminal)
+			defer unblock()
+			scope := `"models":["ws-billing"]`
+			if byChannel {
+				scope = fmt.Sprintf(`"channels":[%d]`, fixture.channel.Id)
+			}
+			require.NoError(t, setting.UpdatePools(fmt.Sprintf(`[{"name":"shared","mode":"enforce",%s,"target":1,"limit":1,"reserve":0,"max_queue":1,"per_user":1,"wait_seconds":1}]`, scope)))
+			t.Cleanup(func() { require.NoError(t, setting.UpdatePools("[]")) })
+			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"hi","store":false}`)))
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("upstream did not start")
+			}
+			send := func() *httptest.ResponseRecorder {
+				return fixture.relayHTTP(t, types.RelayFormatOpenAIResponses, "/v1/responses", `{"model":"ws-billing","input":"hi","stream":true}`)
+			}
+			w := send()
+			require.Equal(t, http.StatusTooManyRequests, w.Code, w.Body.String())
+			assert.Equal(t, "1", w.Header().Get("Retry-After"))
+			unblock()
+			require.NoError(t, fixture.client.SetReadDeadline(time.Now().Add(5*time.Second)))
+			_, _, err := fixture.client.ReadMessage()
+			require.NoError(t, err)
+			w = send()
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			assert.Contains(t, w.Body.String(), "response.completed")
+			if byChannel {
+				// A subsequent create reuses the socket, but must reacquire the locked channel.
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest("POST", "/v1/responses", nil)
+				c.Set("id", fixture.user.Id)
+				var hold relay.Concurrency
+				require.Nil(t, hold.Select(c, "other", fixture.channel.Id))
+				defer hold.Release()
+				require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"next","store":false}`)))
+				var response struct {
+					Status  int               `json:"status"`
+					Headers map[string]string `json:"headers"`
+				}
+				require.NoError(t, fixture.client.ReadJSON(&response))
+				assert.Equal(t, 429, response.Status)
+				assert.Equal(t, "1", response.Headers["retry-after"])
+			}
+
+		})
+	}
+}
+
+func TestChannelPoolRetryAdmission(t *testing.T) {
 	require.NoError(t, i18n.Init())
-	require.NoError(t, setting.UpdatePools(`[{"name":"shared","mode":"enforce","models":["ws-billing"],"target":1,"limit":1,"reserve":0,"max_queue":1,"per_user":1,"wait_seconds":1}]`))
-	t.Cleanup(func() { require.NoError(t, setting.UpdatePools("[]")) })
-	started, finish := make(chan struct{}), make(chan struct{})
-	unblock := sync.OnceFunc(func() { close(finish) })
-	const terminal = `{"type":"response.completed","response":{"id":"resp_1","status":"completed","model":"ws-billing","output":[],"usage":{"input_tokens":1000,"output_tokens":10,"total_tokens":1010}}}`
-	fixture := newResponsesWSBillingTest(t, `tier("base",p)`, func(ws *websocket.Conn, _ *http.Request) {
-		if _, _, err := ws.ReadMessage(); err != nil {
-			return
-		}
-		close(started)
-		<-finish
-		_ = ws.WriteMessage(websocket.TextMessage, []byte(terminal))
-		_, _, _ = ws.ReadMessage()
-	}, terminal)
-	defer unblock()
-	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"hi","store":false}`)))
-	select {
-	case <-started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("upstream did not start")
+	previous := common.RetryTimes
+	common.RetryTimes = 2
+	t.Cleanup(func() { common.RetryTimes = previous; setting.UpdatePools("[]") })
+	f := newResponsesWSBillingTest(t, `tier("base",p)`, func(_ *websocket.Conn, _ *http.Request) { t.Error("unexpected websocket") })
+	var hits atomic.Int32
+	f.httpUpstream = func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, `{"error":{"message":"busy","type":"server_error"}}`)
 	}
-	send := func() *httptest.ResponseRecorder {
-		return fixture.relayHTTP(t, types.RelayFormatOpenAIResponses, "/v1/responses", `{"model":"ws-billing","input":"hi","stream":true}`)
-	}
-	w := send()
-	require.Equal(t, http.StatusTooManyRequests, w.Code, w.Body.String())
+	var backupHits atomic.Int32
+	backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { backupHits.Add(1); w.WriteHeader(500) }))
+	defer backup.Close()
+	priority := int64(-1)
+	secondary := &model.Channel{Name: "alternate", Key: "mock", Status: common.ChannelStatusEnabled, Type: constant.ChannelTypeOpenAI, Group: "default", Models: "ws-billing", BaseURL: &backup.URL, Priority: &priority}
+	require.NoError(t, model.DB.Create(secondary).Error)
+	t.Cleanup(func() {
+		require.NoError(t, model.DB.Where("channel_id = ?", secondary.Id).Delete(&model.Ability{}).Error)
+		require.NoError(t, model.DB.Delete(secondary).Error)
+	})
+	require.NoError(t, model.DB.Create(&model.Ability{ChannelId: secondary.Id, Model: "ws-billing", Group: "default", Priority: &priority, Enabled: true}).Error)
+	require.NoError(t, setting.UpdatePools(fmt.Sprintf(`[{"name":"alt","mode":"enforce","channels":[%d],"target":1,"limit":1,"reserve":0,"max_queue":1,"per_user":1,"wait_seconds":1}]`, secondary.Id)))
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/v1/responses", nil)
+	c.Set("id", f.user.Id)
+	var hold relay.Concurrency
+	require.Nil(t, hold.Select(c, "another-model", secondary.Id))
+	defer hold.Release()
+	before := f.user.Quota
+	w := f.relayHTTP(t, types.RelayFormatOpenAIResponses, "/v1/responses", `{"model":"ws-billing","input":"hi","stream":true}`)
+	require.Equal(t, 429, w.Code, w.Body.String())
 	assert.Equal(t, "1", w.Header().Get("Retry-After"))
-	unblock()
-	require.NoError(t, fixture.client.SetReadDeadline(time.Now().Add(5*time.Second)))
-	_, _, err := fixture.client.ReadMessage()
-	require.NoError(t, err)
-	w = send()
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	assert.Contains(t, w.Body.String(), "response.completed")
+	assert.EqualValues(t, 1, hits.Load())
+	assert.Zero(t, backupHits.Load())
+	var user model.User
+	require.NoError(t, model.DB.First(&user, f.user.Id).Error)
+	assert.Equal(t, before, user.Quota)
 }
 
 func TestResponsesQueuedCancelNeverReachesUpstream(t *testing.T) {
@@ -481,9 +549,9 @@ func TestResponsesQueuedCancelNeverReachesUpstream(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest("POST", "/v1/responses", nil)
 	c.Set("id", f.user.Id)
-	release, err := relay.AcquireConcurrency(c, "ws-billing")
-	require.Nil(t, err)
-	defer release()
+	var admission relay.Concurrency
+	require.Nil(t, admission.Select(c, "ws-billing", f.channel.Id))
+	defer admission.Release()
 	require.NoError(t, f.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"hi","store":false}`)))
 	require.NoError(t, f.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.cancel"}`)))
 	require.NoError(t, f.client.SetReadDeadline(time.Now().Add(3*time.Second)))

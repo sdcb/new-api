@@ -21,14 +21,15 @@ var (
 
 type request struct {
 	*backend
-	pool  *setting.ConcurrencyPool
-	model string
+	pool    *setting.ConcurrencyPool
+	model   string
+	channel int
 	ticket
 }
 
 func (r request) change(ctx context.Context, op action) (result, error) {
 	p := r.pool
-	if latest := setting.PoolFor(r.model); latest != nil && latest.Name == p.Name && latest.Mode == p.Mode {
+	if latest := setting.PoolFor(r.model, r.channel); latest != nil && latest.Name == p.Name && latest.Mode == p.Mode {
 		p = latest
 	}
 	return r.update(ctx, p, op, r.ticket)
@@ -65,7 +66,7 @@ func (r request) acquire(ctx context.Context, lost func()) (func(), error) {
 				r.release()
 				return nil, ErrWait
 			case <-ticker.C:
-				p := setting.PoolFor(r.model)
+				p := setting.PoolFor(r.model, r.channel)
 				if p == nil || p.Name != r.pool.Name || p.Mode != r.pool.Mode {
 					r.release()
 					return nil, errReconfigure
@@ -116,32 +117,55 @@ func errorsOrCancel(ctx context.Context) error {
 	return ErrStore
 }
 
-// Acquire returns a release function for the entire logical request, including
-// all upstream retries. A lost lease must stop work on the upstream connection.
-func Acquire(ctx context.Context, model string, user int, lost func()) (func(), error) {
+// Lease follows a single logical request. Attempts are sequential. A retry
+// keeps its slot in the same pool, but never waits while holding another pool.
+type Lease struct {
+	pool    *setting.ConcurrencyPool
+	release func()
+}
+
+func (l *Lease) Release() {
+	if l.release != nil {
+		l.release()
+	}
+	*l = Lease{}
+}
+
+func (l *Lease) Enforced() bool { return l.pool != nil && l.pool.Mode == "enforce" }
+
+func (l *Lease) Select(ctx context.Context, model string, channel, user int, lost func()) error {
 	for {
-		p := setting.PoolFor(model)
+		p := setting.PoolFor(model, channel)
+		if p != nil && l.pool != nil && p.Name == l.pool.Name && p.Mode == l.pool.Mode {
+			return ctx.Err()
+		}
+		l.Release()
 		if p == nil || p.Mode == "off" {
-			return func() {}, nil
+			return nil
 		}
 		b := &memory
 		if common.RedisEnabled {
 			if common.RDB == nil {
 				if p.Mode == "shadow" {
-					return func() {}, nil
+					return nil
 				}
-				return nil, ErrStore
+				return ErrStore
 			}
 			b = &backend{client: common.RDB}
 		}
-		r := request{b, p, model, ticket{ID: common.GetUUID(), User: user}}
+		r := request{b, p, model, channel, ticket{ID: common.GetUUID(), User: user}}
 		if p.Mode == "shadow" {
-			return r.observe(), nil
+			l.pool, l.release = p, r.observe()
+			return nil
 		}
 		release, err := r.acquire(ctx, lost)
-		if err != errReconfigure {
-			return release, err
+		if err == errReconfigure {
+			continue
 		}
+		if err == nil {
+			l.pool, l.release = p, release
+		}
+		return err
 	}
 }
 

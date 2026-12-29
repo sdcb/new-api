@@ -16,12 +16,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { z } from 'zod'
 
+import { MultiSelect } from '@/components/multi-select'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { getChannels } from '@/features/channels/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
@@ -29,7 +33,8 @@ import { useUpdateOption } from '../hooks/use-update-option'
 
 const poolSchema = z.object({
   name: z.string(),
-  models: z.array(z.string()),
+  models: z.array(z.string()).default([]),
+  channels: z.array(z.number().int().positive()).optional(),
   mode: z.enum(['off', 'shadow', 'enforce']),
   target: z.number(),
   limit: z.number(),
@@ -57,6 +62,29 @@ function parse(value: string) {
     return null
   }
 }
+async function channelOptions() {
+  const options: { value: string; label: string }[] = []
+  for (let page = 1; ; page++) {
+    const { data } = requireServerSuccess(
+      await getChannels({
+        p: page,
+        page_size: 100,
+        id_sort: true,
+        tag_mode: false,
+      })
+    )
+    if (!data?.items.length) break
+    for (const channel of data.items) {
+      options.push({
+        value: String(channel.id),
+        label: `#${channel.id} · ${channel.name}`,
+      })
+    }
+    if (options.length >= data.total) break
+  }
+  return options
+}
+
 export function ConcurrencySection({ value }: { value: string }) {
   const { t } = useTranslation()
   const update = useUpdateOption()
@@ -65,6 +93,11 @@ export function ConcurrencySection({ value }: { value: string }) {
     () => original?.map((p, id) => ({ ...p, id })) ?? null
   )
   const nextId = useRef(original?.length ?? 0)
+  const channels = useQuery({
+    queryKey: ['concurrency-channel-options'],
+    queryFn: channelOptions,
+    enabled: !!pools?.some((p) => p.channels !== undefined),
+  })
   if (!pools) {
     return (
       <p role='alert'>
@@ -83,14 +116,19 @@ export function ConcurrencySection({ value }: { value: string }) {
     ['wait_seconds', t('Maximum wait (seconds)'), 1, 60],
   ] as const
   const models = pools.flatMap((p) => p.models.map((m) => m.trim()))
+  const ids = pools.flatMap((p) => p.channels ?? [])
   const duplicate =
+    new Set(ids).size !== ids.length ||
     new Set(models).size !== models.length ||
     new Set(pools.map((p) => p.name)).size !== pools.length
   const invalid =
     duplicate ||
     pools.some(
       (p) =>
-        !p.models.length ||
+        (p.channels !== undefined
+          ? !p.channels.length || p.models.length > 0
+          : !p.models.length) ||
+        (p.channels ?? p.models).length > 128 ||
         p.models.some((m) => !m.trim() || m.trim().length > 256) ||
         !/^[a-zA-Z0-9_-]{1,48}$/.test(p.name) ||
         p.limit < p.target ||
@@ -131,12 +169,12 @@ export function ConcurrencySection({ value }: { value: string }) {
       />
       <p className='text-muted-foreground text-sm'>
         {t(
-          'Models in a pool share slots. Above the target, users below their priority threshold can start requests up to the hard limit. Active requests continue.'
+          'Pool members share slots. Above the target, users below their priority threshold can start requests up to the hard limit. Active requests continue.'
         )}
       </p>
       <p className='text-muted-foreground text-sm'>
         {t(
-          'Shadow mode logs simulated waits without delaying requests. Unlisted models are unaffected.'
+          'Shadow mode logs simulated waits without delaying requests. Enabled channel pools override model pools, including in shadow mode. Disabled channel pools fall back to the model pool.'
         )}
       </p>
       {pools.map((p, i) => (
@@ -168,6 +206,29 @@ export function ConcurrencySection({ value }: { value: string }) {
               {t('Remove pool')}
             </Button>
           </div>
+          <div
+            className='flex flex-wrap items-center gap-2'
+            role='group'
+            aria-label={t('Scope')}
+          >
+            <span className='text-sm'>{t('Scope')}</span>
+            {[t('Models'), t('Channels')].map((label, k) => (
+              <Button
+                type='button'
+                key={label}
+                size='sm'
+                variant={Number(!!p.channels) === k ? 'default' : 'outline'}
+                aria-pressed={Number(!!p.channels) === k}
+                onClick={() => {
+                  if (Number(!!p.channels) !== k) {
+                    patch(i, { models: [], channels: k ? [] : undefined })
+                  }
+                }}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
           <div className='grid gap-4 sm:grid-cols-2'>
             <label className='space-y-2 text-sm'>
               <span>{t('Pool name')}</span>
@@ -178,16 +239,44 @@ export function ConcurrencySection({ value }: { value: string }) {
                 onChange={(e) => patch(i, { name: e.target.value })}
               />
             </label>
-            <label className='space-y-2 text-sm'>
-              <span>{t('Model names (comma-separated)')}</span>
-              <Input
-                value={p.models.join(',')}
-                placeholder='model-a, model-b'
-                onChange={(e) =>
-                  patch(i, { models: e.target.value.split(',') })
-                }
-              />
-            </label>
+            {p.channels ? (
+              <div className='space-y-2 text-sm'>
+                <label htmlFor={`pool-channels-${p.id}`}>{t('Channels')}</label>
+                <MultiSelect
+                  id={`pool-channels-${p.id}`}
+                  allowCreate={false}
+                  options={channels.data ?? []}
+                  selected={p.channels.map(String)}
+                  disabled={update.isPending || channels.isLoading}
+                  placeholder={
+                    channels.isLoading ? t('Loading...') : t('Channels')
+                  }
+                  onChange={(values) =>
+                    patch(i, { channels: values.map(Number) })
+                  }
+                />
+                {channels.isError && (
+                  <Button
+                    type='button'
+                    variant='outline'
+                    onClick={() => void channels.refetch()}
+                  >
+                    {t('Retry')}
+                  </Button>
+                )}
+              </div>
+            ) : (
+              <label className='space-y-2 text-sm'>
+                <span>{t('Model names (comma-separated)')}</span>
+                <Input
+                  value={p.models.join(',')}
+                  placeholder='model-a, model-b'
+                  onChange={(e) =>
+                    patch(i, { models: e.target.value.split(',') })
+                  }
+                />
+              </label>
+            )}
             {fields.map(([key, label, min, max]) => (
               <label key={key} className='space-y-2 text-sm'>
                 <span>{label}</span>
@@ -215,7 +304,7 @@ export function ConcurrencySection({ value }: { value: string }) {
       {invalid && (
         <p role='alert' className='text-destructive text-sm'>
           {t(
-            'Use unique pool and model names. Pool names accept letters, digits, underscores and hyphens. Check all numeric ranges.'
+            'Use unique pool names, model names and channel IDs. Select 1 to 128 members per pool. Pool names accept letters, digits, underscores and hyphens. Check all numeric ranges.'
           )}
         </p>
       )}

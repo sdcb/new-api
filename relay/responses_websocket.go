@@ -30,6 +30,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/fairqueue"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
@@ -313,15 +314,15 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	if apiErr = checkResponsesWSModelAccess(c, modelName); apiErr != nil {
 		return apiErr
 	}
-	release, admissionErr := s.acquireConcurrency(c, state, create)
-	if admissionErr != nil {
-		return admissionErr
-	}
-	defer release()
+	var slot fairqueue.Lease
+	defer slot.Release()
 	service.GetChannelConstraints(c).AddFilter(appdto.ChannelFilter{Kind: appdto.FilterRequestPath, RequestPath: c.Request.URL.Path})
 
 	if s.lockedChannelID != 0 {
 		if apiErr = s.restoreConnectionContext(c, modelName); apiErr != nil {
+			return apiErr
+		}
+		if apiErr = s.acquireConcurrency(c, state, create, &slot, s.lockedChannelID); apiErr != nil {
 			return apiErr
 		}
 		info = relaycommon.GenRelayInfoResponses(c, &create.Request)
@@ -348,6 +349,9 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			var channel *appmodel.Channel
 			channel, apiErr = selectResponsesWSChannel(c, modelName, retry)
 			if apiErr != nil {
+				return apiErr
+			}
+			if apiErr = s.acquireConcurrency(c, state, create, &slot, channel.Id); apiErr != nil {
 				return apiErr
 			}
 			service.AppendUsedChannel(c, channel.Id)
