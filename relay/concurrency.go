@@ -27,50 +27,61 @@ func admissionError(c *gin.Context, err error) *types.NewAPIError {
 	return types.NewErrorWithStatusCode(errors.New(i18n.T(c, key)), types.ErrorCode("concurrency_limit"), status, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 }
 
-// AcquireConcurrency runs before precharging, stream keepalives and upstream retries.
-func AcquireConcurrency(c *gin.Context, model string) (func(), *types.NewAPIError) {
-	p := setting.PoolFor(model)
-	if p == nil || p.Mode == "off" {
-		return func() {}, nil
+// Concurrency tracks admission across HTTP retries, including changes of upstream.
+type Concurrency struct {
+	slot   fairqueue.Lease
+	cancel context.CancelFunc
+}
+
+func (a *Concurrency) Release() {
+	a.slot.Release()
+	if a.cancel != nil {
+		a.cancel()
 	}
-	ctx, cancel := context.WithCancel(c.Request.Context())
-	release, err := fairqueue.Acquire(ctx, model, c.GetInt("id"), cancel)
-	if err != nil {
-		cancel()
-		return nil, admissionError(c, err)
-	}
-	if p.Mode == "enforce" {
+}
+
+func (a *Concurrency) Select(c *gin.Context, model string, channel int) *types.NewAPIError {
+	if a.cancel == nil {
+		if p := setting.PoolFor(model, channel); p == nil || p.Mode == "off" {
+			return nil
+		}
+		ctx, cancel := context.WithCancel(c.Request.Context())
+		a.cancel = cancel
 		c.Request = c.Request.WithContext(ctx)
-		c.Set("fair_queue_active", true)
 	}
-	return func() { cancel(); release() }, nil
+	if err := a.slot.Select(c.Request.Context(), model, channel, c.GetInt("id"), a.cancel); err != nil {
+		return admissionError(c, err)
+	}
+	c.Set("fair_queue_active", a.slot.Enforced())
+	return nil
 }
 
 // Only a response.create occupies a slot. While queued there is no upstream
 // response to cancel. Route other controls back as independent errors.
-func (s *responsesWSSession) acquireConcurrency(c *gin.Context, state *responsesWSCallState, create responsesWSCreateRequest) (func(), *types.NewAPIError) {
+func (s *responsesWSSession) acquireConcurrency(c *gin.Context, state *responsesWSCallState, create responsesWSCreateRequest, slot *fairqueue.Lease, channel int) *types.NewAPIError {
 	model := create.Request.Model
-	p := setting.PoolFor(model)
+	p := setting.PoolFor(model, channel)
 	if p == nil || p.Mode == "off" {
-		return func() {}, nil
+		slot.Release()
+		return nil
 	}
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
 	done := make(chan struct{})
 	user := c.GetInt("id")
-	var release func()
+
 	var err error
 	go func() {
 		defer close(done)
-		release, err = fairqueue.Acquire(ctx, model, user, func() { s.shutdown(websocket.CloseInternalServerErr, "concurrency lease lost") })
+		err = slot.Select(ctx, model, channel, user, func() { s.shutdown(websocket.CloseInternalServerErr, "concurrency lease lost") })
 	}()
 	for {
 		select {
 		case <-done:
 			if err != nil {
-				return nil, admissionError(c, err)
+				return admissionError(c, err)
 			}
-			return release, nil
+			return nil
 		case ctrl := <-state.controls:
 			var target struct {
 				ResponseID string `json:"response_id"`
@@ -81,10 +92,8 @@ func (s *responsesWSSession) acquireConcurrency(c *gin.Context, state *responses
 			}
 			cancel()
 			<-done
-			if release != nil {
-				release()
-			}
-			return nil, admissionError(c, context.Canceled)
+			slot.Release()
+			return admissionError(c, context.Canceled)
 		}
 	}
 }

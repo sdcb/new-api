@@ -174,28 +174,13 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 	}()
 
+	billingPrepared := false
+	var admission *relay.Concurrency
 	switch relayFormat {
 	case types.RelayFormatOpenAI, types.RelayFormatClaude, types.RelayFormatOpenAIResponses, types.RelayFormatOpenAIResponsesCompaction, types.RelayFormatGemini:
-		release, err := relay.AcquireConcurrency(c, relayInfo.OriginModelName)
-		if err != nil {
-			newAPIError = err
-			return
-		}
-		defer release()
+		admission = &relay.Concurrency{}
+		defer admission.Release()
 	}
-	generalSettings := operation_setting.GetGeneralSetting()
-	if relayFormat == types.RelayFormatClaude && relayInfo.IsStream && generalSettings.PingIntervalEnabled {
-		stopKeepAlive := helper.StartStreamKeepAlive(c, time.Duration(generalSettings.PingIntervalSeconds)*time.Second)
-		defer stopKeepAlive()
-	}
-
-	if newAPIError = relay.PrepareRequestBilling(c, relayInfo); newAPIError != nil {
-		return
-	}
-	defer func() {
-		newAPIError = relay.RefundFailedRequestBilling(c, relayInfo, newAPIError)
-	}()
-
 	retryParam := &service.RetryParam{
 		Ctx:         c,
 		TokenGroup:  relayInfo.TokenGroup,
@@ -216,6 +201,27 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			logger.LogError(c, channelErr.Error())
 			newAPIError = channelErr
 			break
+		}
+		if admission != nil {
+			if newAPIError = admission.Select(c, relayInfo.OriginModelName, channel.Id); newAPIError != nil {
+				return
+			}
+		}
+		// Queue before the first precharge. Retries share one billing session.
+		if !billingPrepared {
+			generalSettings := operation_setting.GetGeneralSetting()
+			if relayFormat == types.RelayFormatClaude && relayInfo.IsStream && generalSettings.PingIntervalEnabled {
+				stopKeepAlive := helper.StartStreamKeepAlive(c, time.Duration(generalSettings.PingIntervalSeconds)*time.Second)
+				defer stopKeepAlive()
+			}
+
+			if newAPIError = relay.PrepareRequestBilling(c, relayInfo); newAPIError != nil {
+				return
+			}
+			defer func() {
+				newAPIError = relay.RefundFailedRequestBilling(c, relayInfo, newAPIError)
+			}()
+			billingPrepared = true
 		}
 		service.AppendUsedChannel(c, channel.Id)
 		if billingErr := service.PrepareTieredBillingForSelectedGroup(c, relayInfo); billingErr != nil {

@@ -99,3 +99,40 @@ test('a pool starts in shadow mode and saves only validated pool settings', asyn
     })
   )
 })
+
+test('a channel pool saves IDs across pages and excludes model names', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'get')
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: { items: [{ id: 41, name: 'Alpha' }], total: 2 },
+      },
+    })
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: { items: [{ id: 42, name: 'Beta' }], total: 2 },
+      },
+    })
+  renderSettings()
+  await user.click(screen.getByRole('button', { name: 'Add concurrency pool' }))
+  await user.type(screen.getByLabelText('Pool name'), 'backend')
+  await user.type(screen.getByLabelText('Model names (comma-separated)'), 'old')
+  await user.click(screen.getByRole('button', { name: 'Channels' }))
+  const save = screen.getByRole('button', { name: 'Save Changes' })
+  expect(save).toBeDisabled()
+  const input = screen.getByRole('combobox')
+  await waitFor(() => expect(input).toBeEnabled())
+  await user.click(input)
+  await user.click(await screen.findByRole('option', { name: /Alpha/ }))
+  await user.click(input)
+  await user.click(await screen.findByRole('option', { name: /Beta/ }))
+  await user.keyboard('{Escape}')
+  await user.click(save)
+  await waitFor(() => expect(api.put).toHaveBeenCalled())
+  const payload = vi.mocked(api.put).mock.calls[0][1] as { value: string }
+  expect(JSON.parse(payload.value)).toMatchObject([
+    { mode: 'shadow', models: [], channels: [41, 42] },
+  ])
+})
