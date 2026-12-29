@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Channel IDs must be positive and unique across pools": "ID каналов должны быть положительными и уникальными во всех пулах",
+    "Pool members share slots. Above the target, users below their priority threshold can start requests up to the hard limit. Active requests continue.": "Участники пула делят слоты. После достижения цели до жёсткого лимита допускаются пользователи со свободными приоритетными слотами. Текущие запросы продолжаются.",
+    "Shadow mode logs simulated waits without delaying requests. Enabled channel pools override model pools, including in shadow mode. Disabled channel pools fall back to the model pool.": "Теневой режим моделирует ожидание без задержек. Пул каналов имеет приоритет даже в теневом режиме. При отключении действует пул моделей.",
     "Target concurrency": "Целевая параллельность",
     "Hard concurrency limit": "Жёсткий предел",
     "Priority slots per user": "Приоритетных мест на пользователя",
@@ -13,13 +16,11 @@
     "Pool name": "Название пула",
     "Model names (comma-separated)": "Модели через запятую",
     "Add concurrency pool": "Добавить пул",
-    "Models in a pool share slots. Above the target, users below their priority threshold can start requests up to the hard limit. Active requests continue.": "Модели делят места. Сверх цели пользователи со свободными приоритетными местами могут запускать запросы до жёсткого предела. Текущие запросы продолжаются.",
-    "Shadow mode logs simulated waits without delaying requests. Unlisted models are unaffected.": "Симуляция записывает ожидание без задержки запросов. Остальные модели не затрагиваются.",
     "Priority must not exceed target, target must not exceed the hard limit, and per-user queues must fit the pool queue.": "Приоритет ≤ цель ≤ предел. Личная очередь ≤ общей.",
-    "Use unique pool and model names. Pool names accept letters, digits, underscores and hyphens. Check all numeric ranges.": "Имена уникальны. Имя пула допускает латиницу, цифры, _ и -. Проверьте диапазоны.",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
+    "Use unique pool names, model names and channel IDs. Select 1 to 128 members per pool. Pool names accept letters, digits, underscores and hyphens. Check all numeric ranges.": "Имена пулов, моделей и ID каналов должны быть уникальны. Выберите от 1 до 128 участников. В имени пула допустимы буквы, цифры, _ и -. Проверьте диапазоны.",
     "_copy": "_копировать",
     "，": ", ",
     ", and": ", и",

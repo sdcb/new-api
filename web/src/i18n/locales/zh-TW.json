@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Channel IDs must be positive and unique across pools": "渠道 ID 必須為正整數，且不可在池內或跨池重複",
+    "Pool members share slots. Above the target, users below their priority threshold can start requests up to the hard limit. Active requests continue.": "池內成員共享並行名額。達到目標後，優先名額未用完的使用者仍可發起請求，直到硬上限。執行中的請求不受影響。",
+    "Shadow mode logs simulated waits without delaying requests. Enabled channel pools override model pools, including in shadow mode. Disabled channel pools fall back to the model pool.": "影子模式只模擬等待。啟用的渠道池優先於模型池，影子模式也會覆蓋模型池。停用渠道池後改用模型池。",
     "Target concurrency": "目標並行數",
     "Hard concurrency limit": "並行數上限",
     "Priority slots per user": "每位使用者優先名額",
@@ -13,13 +16,11 @@
     "Pool name": "並行池名稱",
     "Model names (comma-separated)": "模型名稱（半形逗號分隔）",
     "Add concurrency pool": "新增並行池",
-    "Models in a pool share slots. Above the target, users below their priority threshold can start requests up to the hard limit. Active requests continue.": "池內模型共用並行名額。達到目標後，未用完優先名額的使用者仍可發起請求，直到上限。執行中的請求不受影響。",
-    "Shadow mode logs simulated waits without delaying requests. Unlisted models are unaffected.": "影子模式記錄模擬等待時間，實際請求直接放行。未列出的模型不受影響。",
     "Priority must not exceed target, target must not exceed the hard limit, and per-user queues must fit the pool queue.": "優先名額不得超過目標，目標不得超過上限，個人佇列不得超過總容量。",
-    "Use unique pool and model names. Pool names accept letters, digits, underscores and hyphens. Check all numeric ranges.": "池名與模型名不可重複。池名限英文字母、數字、底線與連字號。請檢查數值範圍。",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
+    "Use unique pool names, model names and channel IDs. Select 1 to 128 members per pool. Pool names accept letters, digits, underscores and hyphens. Check all numeric ranges.": "池名、模型名和渠道 ID 各自不可重複。每池選擇 1 至 128 個成員。池名僅限字母、數字、底線和連字號。請檢查數值範圍。",
     "_copy": "_複製",
     "，": "，",
     ", and": "，和",
