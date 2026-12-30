@@ -27,12 +27,12 @@ type request struct {
 	ticket
 }
 
-func (r request) change(ctx context.Context, op action) (result, error) {
+func (r request) change(ctx context.Context, op action, trace ...*Decision) (result, error) {
 	p := r.pool
 	if latest := setting.PoolFor(r.model, r.channel); latest != nil && latest.Name == p.Name && latest.Mode == p.Mode {
 		p = latest
 	}
-	return r.update(ctx, p, op, r.ticket)
+	return r.update(ctx, p, op, r.ticket, trace...)
 }
 
 func (r request) release() {
@@ -43,8 +43,21 @@ func (r request) release() {
 
 // Waiters check for grants without holding a Redis connection. A grant belongs
 // to the selected ticket, regardless of which waiter polls first.
-func (r request) acquire(ctx context.Context, lost func()) (func(), error) {
-	status, err := r.change(ctx, join)
+func (r request) acquire(ctx context.Context, lost func(), trace ...*Decision) (release func(), failure error) {
+	d := &Decision{}
+	if len(trace) > 0 {
+		d = trace[0]
+	}
+	started := time.Now()
+	defer func() {
+		if failure != errReconfigure {
+			d.finish(r, started, failure)
+		}
+	}()
+	status, err := r.change(ctx, join, d)
+	if err == nil {
+		observeJoin(r.pool, d, status)
+	}
 	if status == full && err == nil {
 		return nil, ErrBusy
 	}
@@ -53,6 +66,7 @@ func (r request) acquire(ctx context.Context, lost func()) (func(), error) {
 		return nil, errorsOrCancel(ctx)
 	}
 	if status == queued {
+		d.Queued = true
 		timer := time.NewTimer(time.Duration(r.pool.Wait) * time.Second)
 		defer timer.Stop()
 		ticker := time.NewTicker(150 * time.Millisecond)
@@ -71,7 +85,7 @@ func (r request) acquire(ctx context.Context, lost func()) (func(), error) {
 					r.release()
 					return nil, errReconfigure
 				}
-				status, err = r.change(ctx, check)
+				status, err = r.change(ctx, check, d)
 				if err != nil {
 					r.release()
 					return nil, errorsOrCancel(ctx)
@@ -98,6 +112,7 @@ func (r request) acquire(ctx context.Context, lost func()) (func(), error) {
 				return
 			case <-ticker.C:
 				if st, err := r.change(context.Background(), renew); err != nil || st != granted {
+					record(r, "lost", nil)
 					common.SysError("concurrency lease lost")
 					lost()
 					return
@@ -120,8 +135,9 @@ func errorsOrCancel(ctx context.Context) error {
 // Lease follows a single logical request. Attempts are sequential. A retry
 // keeps its slot in the same pool, but never waits while holding another pool.
 type Lease struct {
-	pool    *setting.ConcurrencyPool
-	release func()
+	pool     *setting.ConcurrencyPool
+	release  func()
+	decision *Decision
 }
 
 func (l *Lease) Release() {
@@ -146,6 +162,7 @@ func (l *Lease) Select(ctx context.Context, model string, channel, user int, los
 		b := &memory
 		if common.RedisEnabled {
 			if common.RDB == nil {
+				record(request{pool: p, ticket: ticket{User: user}}, "unavailable", nil)
 				if p.Mode == "shadow" {
 					return nil
 				}
@@ -158,12 +175,13 @@ func (l *Lease) Select(ctx context.Context, model string, channel, user int, los
 			l.pool, l.release = p, r.observe()
 			return nil
 		}
-		release, err := r.acquire(ctx, lost)
+		d := &Decision{}
+		release, err := r.acquire(ctx, lost, d)
 		if err == errReconfigure {
 			continue
 		}
 		if err == nil {
-			l.pool, l.release = p, release
+			l.pool, l.release, l.decision = p, release, d
 		}
 		return err
 	}
@@ -175,6 +193,7 @@ func (r request) observe() func() {
 	select {
 	case shadowWorkers <- struct{}{}:
 	default:
+		record(r, "skipped", nil)
 		common.SysError("concurrency shadow sample skipped")
 		return func() {}
 	}

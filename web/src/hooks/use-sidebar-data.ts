@@ -134,6 +134,11 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
         title: t('Admin'),
         items: [
           {
+            title: t('Fair concurrency'),
+            url: '/usage-logs/concurrency',
+            icon: Activity,
+          },
+          {
             title: t('Channels'),
             url: '/channels',
             icon: Radio,

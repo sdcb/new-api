@@ -30,7 +30,7 @@ redis.call('SET',KEYS[1],ARGV[2],'EX',120)
 return 1
 `)
 
-func (b *backend) update(ctx context.Context, p *setting.ConcurrencyPool, op action, req ticket) (result, error) {
+func (b *backend) update(ctx context.Context, p *setting.ConcurrencyPool, op action, req ticket, trace ...*Decision) (result, error) {
 	if err := ctx.Err(); err != nil {
 		return missing, err
 	}
@@ -45,7 +45,7 @@ func (b *backend) update(ctx context.Context, p *setting.ConcurrencyPool, op act
 		if s == nil {
 			s = &state{}
 		}
-		result, _ := s.step(p, time.Now().UnixMilli(), op, req)
+		result, _ := s.step(p, time.Now().UnixMilli(), op, req, trace...)
 		if len(s.Active)+len(s.Waiting) == 0 {
 			delete(b.local, key)
 		} else {
@@ -68,7 +68,7 @@ func (b *backend) update(ctx context.Context, p *setting.ConcurrencyPool, op act
 				return missing, err
 			}
 		}
-		r, dirty := s.step(p, v[1].(int64), op, req)
+		r, dirty := s.step(p, v[1].(int64), op, req, trace...)
 		if !dirty {
 			return r, nil
 		}

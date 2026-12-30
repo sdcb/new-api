@@ -11,9 +11,10 @@ import (
 const leaseMS = int64(30 * time.Second / time.Millisecond)
 
 type ticket struct {
-	ID    string
-	User  int
-	Until int64
+	ID       string
+	User     int
+	Until    int64
+	Reserved bool `json:",omitempty"`
 }
 type state struct {
 	Active  []ticket
@@ -37,7 +38,7 @@ const (
 	full
 )
 
-func (s *state) step(p *setting.ConcurrencyPool, now int64, op action, req ticket) (result, bool) {
+func (s *state) step(p *setting.ConcurrencyPool, now int64, op action, req ticket, trace ...*Decision) (result, bool) {
 	// Leases are pruned on access. A process that disappears cannot retain a slot.
 	expired := func(t ticket) bool { return t.Until <= now || op == leave && t.ID == req.ID }
 	before := len(s.Active) + len(s.Waiting)
@@ -82,16 +83,27 @@ func (s *state) step(p *setting.ConcurrencyPool, now int64, op action, req ticke
 			}
 			s.Waiting = others
 		}
+		next.Reserved = len(s.Active) >= p.Target
 		next.Until = now + leaseMS
 		s.Active = append(s.Active, next)
 		counts[next.User]++
 		dirty = true
+	}
+	var d *Decision
+	if len(trace) > 0 {
+		d = trace[0]
+	}
+	if d != nil && op == join {
+		*d = Decision{Active: len(s.Active), Waiting: len(s.Waiting), UserActive: counts[req.User]}
 	}
 	if op == leave {
 		return missing, dirty
 	}
 	for _, t := range s.Active {
 		if t.ID == req.ID {
+			if d != nil {
+				d.Reserved = t.Reserved
+			}
 			return granted, dirty
 		}
 	}
@@ -108,11 +120,18 @@ func (s *state) step(p *setting.ConcurrencyPool, now int64, op action, req ticke
 		return missing, dirty
 	}
 	if len(s.Active) < p.Target || (len(s.Active) < p.Limit && counts[req.User] < p.Reserve) {
+		req.Reserved = len(s.Active) >= p.Target
+		if d != nil {
+			d.Reserved = req.Reserved
+		}
 		req.Until = now + leaseMS
 		s.Active = append(s.Active, req)
 		return granted, true
 	}
 	if waiting >= p.PerUser || len(s.Waiting) >= p.MaxQueue {
+		if d != nil {
+			d.UserFull = waiting >= p.PerUser
+		}
 		return full, dirty
 	}
 	req.Until = now + int64(p.Wait)*1000

@@ -17,6 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
@@ -42,9 +48,13 @@ function renderSettings() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
+  const router = createRouter({
+    routeTree: createRootRoute({ component: Fixture }),
+    history: createMemoryHistory({ initialEntries: ['/'] }),
+  })
   render(
     <QueryClientProvider client={client}>
-      <Fixture />
+      <RouterProvider router={router} />
     </QueryClientProvider>
   )
 }
@@ -58,7 +68,12 @@ afterEach(() => vi.restoreAllMocks())
 test('a pool starts in shadow mode and saves only validated pool settings', async () => {
   const user = userEvent.setup()
   renderSettings()
-  await user.click(screen.getByRole('button', { name: 'Add concurrency pool' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Add concurrency pool' })
+  )
+  expect(
+    screen.getByRole('link', { name: 'View concurrency metrics' })
+  ).toHaveAttribute('href', '/usage-logs/concurrency')
   const save = screen.getByRole('button', { name: 'Save Changes' })
   expect(save).toBeDisabled()
   expect(screen.getByRole('button', { name: 'Shadow mode' })).toHaveAttribute(
@@ -116,7 +131,9 @@ test('a channel pool saves IDs across pages and excludes model names', async () 
       },
     })
   renderSettings()
-  await user.click(screen.getByRole('button', { name: 'Add concurrency pool' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Add concurrency pool' })
+  )
   await user.type(screen.getByLabelText('Pool name'), 'backend')
   await user.type(screen.getByLabelText('Model names (comma-separated)'), 'old')
   await user.click(screen.getByRole('button', { name: 'Channels' }))

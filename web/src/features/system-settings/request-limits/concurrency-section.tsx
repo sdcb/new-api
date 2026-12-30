@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { z } from 'zod'
@@ -154,6 +155,12 @@ export function ConcurrencySection({ value }: { value: string }) {
   }
   return (
     <SettingsSection title={t('Fair concurrency')}>
+      <Link
+        to='/usage-logs/concurrency'
+        className='text-primary text-sm underline underline-offset-4'
+      >
+        {t('View concurrency metrics')}
+      </Link>
       <SettingsPageFormActions
         onSave={save}
         onReset={() =>

@@ -341,6 +341,7 @@ func migrateDB() error {
 	}
 
 	err := DB.AutoMigrate(
+		&QueueMinute{},
 		&Channel{},
 		&Token{},
 		&User{},

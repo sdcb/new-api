@@ -52,6 +52,7 @@ func (a *Concurrency) Select(c *gin.Context, model string, channel int) *types.N
 	if err := a.slot.Select(c.Request.Context(), model, channel, c.GetInt("id"), a.cancel); err != nil {
 		return admissionError(c, err)
 	}
+	c.Set("fair_queue_decision", a.slot.Decision())
 	c.Set("fair_queue_active", a.slot.Enforced())
 	return nil
 }
@@ -63,6 +64,7 @@ func (s *responsesWSSession) acquireConcurrency(c *gin.Context, state *responses
 	p := setting.PoolFor(model, channel)
 	if p == nil || p.Mode == "off" {
 		slot.Release()
+		c.Set("fair_queue_decision", nil)
 		return nil
 	}
 	ctx, cancel := context.WithCancel(c.Request.Context())
@@ -78,6 +80,7 @@ func (s *responsesWSSession) acquireConcurrency(c *gin.Context, state *responses
 	for {
 		select {
 		case <-done:
+			c.Set("fair_queue_decision", slot.Decision())
 			if err != nil {
 				return admissionError(c, err)
 			}

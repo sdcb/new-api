@@ -357,6 +357,25 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	upstreamRequestId := c.GetString(common.UpstreamRequestIdKey)
 	createdAt := common.GetTimestamp()
 	other := params.Other
+	if val, exists := c.Get("fair_queue_decision"); exists {
+		if detail, ok := val.(interface{ Details(float64, int, int64) any }); ok {
+			var first float64
+			if other != nil {
+				first, _ = other.public["frt"].(float64)
+			}
+			start := common.GetContextKeyTime(c, constant.ContextKeyRequestStartTime)
+			var elapsed int64
+			if !start.IsZero() {
+				elapsed = time.Since(start).Milliseconds()
+			}
+			if data := detail.Details(first, params.CompletionTokens, elapsed); data != nil {
+				if other == nil {
+					other = NewLogOther()
+				}
+				other.SetAdmin("concurrency", data)
+			}
+		}
+	}
 	content := other.setContent(params.Content)
 	otherStr := other.JSONString()
 	// 判断是否需要记录 IP

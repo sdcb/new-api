@@ -82,3 +82,14 @@ func TestLogOtherJSONStringDoesNotMutateReceiver(t *testing.T) {
 	require.Equal(t, before, after)
 	require.Equal(t, first, second)
 }
+
+func TestQueueDecisionAdminVisibility(t *testing.T) {
+	other := NewLogOther()
+	other.SetAdmin("concurrency", map[string]any{"pool": "private", "wait_ms": 250})
+	row := &Log{Other: other.JSONString(), Type: LogTypeConsume}
+	FormatAdminLogs([]*Log{row})
+	require.Contains(t, row.Other, "private")
+	formatUserLogs([]*Log{row}, 0)
+	require.NotContains(t, row.Other, "private")
+	require.NotContains(t, row.Other, "wait_ms")
+}

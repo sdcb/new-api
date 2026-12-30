@@ -562,6 +562,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const showAdminIp =
     !!props.log.ip && (showTiming || (props.isAdmin && isTopup))
   const adminInfo = other?.admin_info
+  const decision = adminInfo?.concurrency
   const topupAuditFields =
     isTopup && props.isAdmin && adminInfo
       ? ([
@@ -856,6 +857,56 @@ export function DetailsDialog(props: DetailsDialogProps) {
           </DetailSection>
         )}
 
+        {props.isAdmin && decision && (
+          <DetailSection
+            icon={<Route className='size-4' />}
+            label={t('Fair concurrency')}
+          >
+            <DetailRow label={t('Pool name')} value={decision.pool} />
+            <DetailRow
+              label={t('Mode')}
+              value={
+                decision.mode === 'shadow' ? t('Shadow mode') : t('Enforce')
+              }
+            />
+            <DetailRow
+              label={t('Status')}
+              value={
+                decision.outcome === 'waited'
+                  ? t('Admitted after waiting')
+                  : t('Immediate admission')
+              }
+            />
+            <DetailRow
+              label={t('Priority slots')}
+              value={decision.reserved ? t('Yes') : t('No')}
+            />
+            <DetailRow
+              label={t('At entry (pool / user / queue)')}
+              value={[
+                decision.active,
+                decision.user_active,
+                decision.waiting,
+              ].join(' / ')}
+            />
+            <DetailRow
+              label={t('Queue wait')}
+              value={`${decision.wait_ms} ms`}
+            />
+            {other?.frt != null &&
+              other.frt > 0 &&
+              other.frt >= decision.wait_ms && (
+                <DetailRow
+                  label={t('TTFT excluding queue wait')}
+                  value={`${Math.round(other.frt - decision.wait_ms)} ms`}
+                />
+              )}
+            <DetailRow
+              label={t('Slot duration')}
+              value={`${decision.held_ms} ms`}
+            />
+          </DetailSection>
+        )}
         {/* Quota saturation marker (admin only) */}
         {props.isAdmin && adminInfo?.request_policy?.length ? (
           <DetailSection

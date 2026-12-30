@@ -128,10 +128,12 @@ func TestQueuedCancellationAndReconfiguration(t *testing.T) {
 		require.Equal(t, granted, st)
 	}
 	done := make(chan error, 1)
-	go func() { _, err := r.acquire(ctx, func() {}); done <- err }()
+	trace := &Decision{}
+	go func() { _, err := r.acquire(ctx, func() {}, trace); done <- err }()
 	require.Eventually(t, func() bool { st, _ := r.change(t.Context(), check); return st == queued }, time.Second, time.Millisecond)
 	cancel()
 	require.ErrorIs(t, <-done, context.Canceled)
+	require.Equal(t, "canceled", trace.Outcome)
 	st, err := r.change(t.Context(), check)
 	require.NoError(t, err)
 	assert.Equal(t, missing, st)
@@ -273,4 +275,85 @@ func TestChannelPoolRetry(t *testing.T) {
 			require.NoError(t, selectChannel(&blocked, 43))
 		})
 	}
+}
+func TestQueueMonitorSnapshots(t *testing.T) {
+	server := miniredis.RunT(t)
+	old, enabled := common.RDB, common.RedisEnabled
+	common.RDB = redis.NewClient(&redis.Options{Addr: server.Addr()})
+	common.RedisEnabled = true
+	t.Cleanup(func() { common.RDB.Close(); common.RDB = old; common.RedisEnabled = enabled })
+	p, err := setting.ParsePools(sample)
+	require.NoError(t, err)
+	pool := p.Models["one"]
+	b := &backend{client: common.RDB}
+	for i, tc := range []struct {
+		user               int
+		want               result
+		reserved, userFull bool
+	}{
+		{1, granted, false, false}, {1, granted, false, false}, {2, granted, true, false},
+		{1, queued, false, false}, {1, queued, false, false}, {1, full, false, true},
+		{3, queued, false, false}, {4, full, false, false},
+	} {
+		d := &Decision{}
+		status, err := b.update(t.Context(), pool, join, ticket{ID: string(rune('a' + i)), User: tc.user}, d)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, status)
+		require.Equal(t, tc.reserved, d.Reserved)
+		require.Equal(t, tc.userFull, d.UserFull)
+	}
+	key := "fairqueue:v1:enforce:demo"
+	before, _ := server.Get(key)
+	live, err := SnapshotFor(t.Context(), pool)
+	require.NoError(t, err)
+	require.Equal(t, Occupancy{Active: 3, Waiting: 3, Reserved: 1}, live.Occupancy)
+	require.Equal(t, 2, live.Users[1].Waiting)
+	require.Equal(t, 1, live.Users[2].Reserved)
+	after, _ := server.Get(key)
+	require.Equal(t, before, after)
+	pool.Mode = "shadow"
+	simulated, err := SnapshotFor(t.Context(), pool)
+	require.NoError(t, err)
+	require.Empty(t, simulated.Users)
+	s := state{Active: []ticket{{User: 1, Until: 42}}, Waiting: []ticket{{User: 2, Until: 43}}}
+	require.Equal(t, Occupancy{Waiting: 1}, s.snapshot(42).Occupancy)
+}
+
+func TestQueueMonitorOutcomes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		require.NoError(t, setting.UpdatePools(sample))
+		defer setting.UpdatePools("[]")
+		Drain()
+		defer Drain()
+		p := setting.PoolFor("one", 0)
+		b := &backend{}
+		r := request{b, p, "one", 0, ticket{ID: "test", User: 9}}
+		for _, id := range []string{"a", "b"} {
+			_, err := b.update(t.Context(), p, join, ticket{ID: id, User: 9})
+			require.NoError(t, err)
+		}
+		d := &Decision{}
+		_, err := r.acquire(t.Context(), func() {}, d)
+		require.ErrorIs(t, err, ErrWait)
+		require.Equal(t, "timeout", d.Outcome)
+		require.EqualValues(t, 2000, d.WaitMS)
+		go func() { time.Sleep(time.Millisecond * 30); b.update(t.Context(), p, leave, ticket{ID: "a"}) }()
+		release, err := r.acquire(t.Context(), func() {}, d)
+		require.NoError(t, err)
+		require.Equal(t, "waited", d.Outcome)
+		require.EqualValues(t, 150, d.WaitMS)
+		require.NotNil(t, d.Details(300, 51, 800))
+		release()
+		for k, bucket := range Drain() {
+			if k.User != 9 {
+				continue
+			}
+			require.EqualValues(t, 1, bucket.Counts["timeout"])
+			require.EqualValues(t, 1, bucket.Counts["waited"])
+			require.EqualValues(t, 1, bucket.Wait[200])
+			require.EqualValues(t, 50, bucket.Tokens)
+			return
+		}
+		t.Fatal("missing admission metrics")
+	})
 }

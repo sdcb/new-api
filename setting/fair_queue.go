@@ -28,6 +28,7 @@ var poolName = regexp.MustCompile("^[a-zA-Z0-9_-]{1,48}$")
 type PoolIndex struct {
 	Models   map[string]*ConcurrencyPool
 	Channels map[int]*ConcurrencyPool
+	List     []ConcurrencyPool
 }
 
 var pools atomic.Pointer[PoolIndex]
@@ -61,6 +62,7 @@ func ParsePools(value string) (*PoolIndex, error) {
 			index.Models[m] = p
 		}
 	}
+	index.List = list
 	return index, nil
 }
 
@@ -83,4 +85,12 @@ func PoolFor(model string, channel int) *ConcurrencyPool {
 		return p
 	}
 	return index.Models[model]
+}
+
+// CurrentPools returns the immutable policy snapshot.
+func CurrentPools() []ConcurrencyPool {
+	if p := pools.Load(); p != nil {
+		return p.List
+	}
+	return nil
 }

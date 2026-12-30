@@ -201,6 +201,17 @@ export type RequestPluginAdminStep = {
 
 export interface LogOtherData {
   admin_info?: {
+    concurrency?: {
+      pool: string
+      mode: string
+      outcome: string
+      wait_ms: number
+      active: number
+      user_active: number
+      waiting: number
+      reserved: boolean
+      held_ms: number
+    }
     request_policy?: PolicyEvent[]
     request_plugins?: RequestPluginAdminStep[]
     is_multi_key?: boolean
